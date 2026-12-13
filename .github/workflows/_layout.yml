@@ -245,7 +245,7 @@ jobs:
           $proc = Start-Process -FilePath '7z' -ArgumentList @('a','-v1900m','-mx0','-bso0','-bsp0',"$env:EDLOWER.7z",$env:LAYOUT_DIR) -NoNewWindow -PassThru
           while (-not $proc.HasExited) {
             Start-Sleep -Seconds 20
-            $vols = @(Get-ChildItem -Filter "$env:EDLOWER.7z.*" | Sort-Object Name)
+            $vols = @(Get-ChildItem -File | Where-Object { $_.Name -match '\.7z\.\d+$' } | Sort-Object Name)
             if ($vols.Count -gt 1) {
               foreach ($v in $vols[0..($vols.Count - 2)]) {
                 if (-not $sent.ContainsKey($v.Name)) { $sent[$v.Name] = $true; Send-File -Path $v.FullName }
@@ -255,7 +255,7 @@ jobs:
           }
           if ($proc.ExitCode -ne 0) { throw "7z exited $($proc.ExitCode)" }
           Remove-WithRetry -Path $env:LAYOUT_DIR
-          foreach ($v in @(Get-ChildItem -Filter "$env:EDLOWER.7z.*" | Sort-Object Name)) {
+          foreach ($v in @(Get-ChildItem -File | Where-Object { $_.Name -match '\.7z\.\d+$' } | Sort-Object Name)) {
             if (-not $sent.ContainsKey($v.Name)) { $sent[$v.Name] = $true; Send-File -Path $v.FullName }
           }
           Write-Host "$($sent.Count) volume(s) published"
@@ -287,5 +287,6 @@ jobs:
           $tot = ($vols | ForEach-Object { $remote[$_] } | Measure-Object -Sum).Sum
           Write-Host "total $([math]::Round($tot/1GB,2)) GiB across $($vols.Count) volumes, plus $env:BSNAME"
           exit 0
+
 
 
