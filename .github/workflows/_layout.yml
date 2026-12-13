@@ -136,32 +136,26 @@ jobs:
         run: |
           Set-Location D:\work
           $title = "Visual Studio 2026 ${{ inputs.product_name }} - offline layout - ${{ inputs.channel_label }} $env:VER"
-          $body = @"
-Offline layout built by GitHub Actions on a windows-latest runner.
-
-| | |
-|---|---|
-| Product | ${{ inputs.product_name }} |
-| Edition | $env:EDITION |
-| Channel | ${{ inputs.channel_label }} |
-| Version | $env:VER |
-| Size | $env:LAYOUT_GIB GiB |
-| Languages | en-US |
-
-Built with the archived bootstrapper from ``$env:BS_TAG`` (Authenticode verified before use),
-using ``--layout --lang en-US --includeOptional``.
-
-Completeness was proven by idempotence: the bootstrapper was re-run against the finished tree
-and downloaded nothing. Volumes are 1900 MB store-mode 7z, matching every other layout in this
-archive. Per-file hashes are in ``LAYOUT-SHA256SUMS.txt``; volume hashes in ``SHA256SUMS``.
-
-To restore:
-
-``````
-gh release download $env:TAG --repo windowsisos/vsiso --pattern '*.7z.*'
-7z x $env:EDITION.7z.001
-``````
-"@
+          $nl = [Environment]::NewLine
+          $lines = @(
+            "Offline layout built by GitHub Actions on a windows-latest runner.", "",
+            "| | |", "|---|---|",
+            "| Product | ${{ inputs.product_name }} |",
+            "| Edition | $env:EDITION |",
+            "| Channel | ${{ inputs.channel_label }} |",
+            "| Version | $env:VER |",
+            "| Size | $env:LAYOUT_GIB GiB |",
+            "| Languages | en-US |", "",
+            "Built with the archived bootstrapper from $env:BS_TAG, Authenticode verified before use,",
+            "using --layout --lang en-US --includeOptional.", "",
+            "Completeness proven by idempotence: the bootstrapper was re-run against the finished tree",
+            "and downloaded nothing. Volumes are 1900 MB store-mode 7z, matching every other layout in",
+            "this archive. Per-file hashes in LAYOUT-SHA256SUMS.txt, volume hashes in SHA256SUMS.", "",
+            "To restore:", "",
+            "    gh release download $env:TAG --repo windowsisos/vsiso --pattern '*.7z.*'",
+            "    7z x $env:EDITION.7z.001"
+          )
+          $body = $lines -join $nl
           gh release view $env:TAG --repo $env:REPO 2>$null
           if ($LASTEXITCODE -ne 0) {
             gh release create $env:TAG --repo $env:REPO --title $title --notes $body --latest=false
@@ -169,16 +163,16 @@ gh release download $env:TAG --repo windowsisos/vsiso --pattern '*.7z.*'
             gh release edit $env:TAG --repo $env:REPO --title $title --notes $body
           }
           $existing = @(gh release view $env:TAG --repo $env:REPO --json assets --jq '.assets[].name')
-          foreach ($f in (Get-ChildItem -File | Sort-Object Name)) {
-            if ($existing -contains $f.Name) { Write-Host "skip $($f.Name)"; continue }
-            Write-Host "upload $($f.Name)"
+          foreach ($file in (Get-ChildItem -File | Sort-Object Name)) {
+            if ($existing -contains $file.Name) { Write-Host "skip $($file.Name)"; continue }
+            Write-Host "upload $($file.Name)"
             $ok = $false
             foreach ($try in 1..5) {
-              gh release upload $env:TAG $f.Name --repo $env:REPO --clobber
+              gh release upload $env:TAG $file.Name --repo $env:REPO --clobber
               if ($LASTEXITCODE -eq 0) { $ok = $true; break }
               Start-Sleep -Seconds (20 * $try)
             }
-            if (-not $ok) { throw "upload failed: $($f.Name)" }
+            if (-not $ok) { throw "upload failed: $($file.Name)" }
           }
 
       - name: Verify stored
