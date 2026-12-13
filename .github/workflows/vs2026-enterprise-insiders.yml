@@ -1,18 +1,17 @@
-name: VS 2026 Enterprise Insiders - Insiders 18.13
+name: VS 2026 Enterprise - Insiders
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: '33 2 * * 1'
+    - cron: '6 6 * * 1'
 
 jobs:
   layout:
     uses: ./.github/workflows/_layout.yml
     with:
-      bootstrapper_tag: vs_Enterprise_2026_Insiders
-      bootstrapper_file: vs_Enterprise_2026_Insiders.exe
-      edition: enterprise-insiders
-      product_name: Enterprise Insiders
-      channel_label: Insiders 18.13
+      channel_path: insiders
+      channel_label: Insiders
+      channel_slug: insiders
+      edition: Enterprise
     secrets:
       VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}

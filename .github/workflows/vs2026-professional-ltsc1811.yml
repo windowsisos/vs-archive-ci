@@ -3,16 +3,15 @@ name: VS 2026 Professional - LTSC 18.11
 on:
   workflow_dispatch:
   schedule:
-    - cron: '42 3 * * 1'
+    - cron: '12 5 * * 1'
 
 jobs:
   layout:
     uses: ./.github/workflows/_layout.yml
     with:
-      bootstrapper_tag: vs_Professional_2026
-      bootstrapper_file: vs_Professional_2026.exe
-      edition: professional
-      product_name: Professional
+      channel_path: 18/release.ltsc.18.11
       channel_label: LTSC 18.11
+      channel_slug: ltsc1811
+      edition: Professional
     secrets:
       VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}

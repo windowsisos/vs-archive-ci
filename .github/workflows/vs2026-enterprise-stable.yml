@@ -1,0 +1,17 @@
+name: VS 2026 Enterprise - Stable
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '58 3 * * 1'
+
+jobs:
+  layout:
+    uses: ./.github/workflows/_layout.yml
+    with:
+      channel_path: stable
+      channel_label: Stable
+      channel_slug: stable
+      edition: Enterprise
+    secrets:
+      VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}

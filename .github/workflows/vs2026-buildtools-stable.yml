@@ -1,0 +1,17 @@
+name: VS 2026 BuildTools - Stable
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '26 5 * * 1'
+
+jobs:
+  layout:
+    uses: ./.github/workflows/_layout.yml
+    with:
+      channel_path: stable
+      channel_label: Stable
+      channel_slug: stable
+      edition: BuildTools
+    secrets:
+      VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}

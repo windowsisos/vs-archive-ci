@@ -1,0 +1,17 @@
+name: VS 2026 BuildTools - Insiders
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '9 5 * * 1'
+
+jobs:
+  layout:
+    uses: ./.github/workflows/_layout.yml
+    with:
+      channel_path: insiders
+      channel_label: Insiders
+      channel_slug: insiders
+      edition: BuildTools
+    secrets:
+      VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}

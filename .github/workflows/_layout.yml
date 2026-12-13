@@ -3,19 +3,16 @@ name: _layout
 on:
   workflow_call:
     inputs:
-      bootstrapper_tag:
-        required: true
-        type: string
-      bootstrapper_file:
-        required: true
-        type: string
-      edition:
-        required: true
-        type: string
-      product_name:
+      channel_path:
         required: true
         type: string
       channel_label:
+        required: true
+        type: string
+      channel_slug:
+        required: true
+        type: string
+      edition:
         required: true
         type: string
     secrets:
@@ -33,111 +30,171 @@ jobs:
       GH_TOKEN: ${{ secrets.VSISO_TOKEN }}
       REPO: windowsisos/vsiso
       EDITION: ${{ inputs.edition }}
-      BS_TAG: ${{ inputs.bootstrapper_tag }}
-      BS_FILE: ${{ inputs.bootstrapper_file }}
+      CHANNEL_PATH: ${{ inputs.channel_path }}
+      CHANNEL_SLUG: ${{ inputs.channel_slug }}
+      CHANNEL_LABEL: ${{ inputs.channel_label }}
     steps:
-      - name: Check capacity
+      - name: Capacity
         shell: pwsh
         run: |
-          $d = Get-PSDrive D
-          $freeGB = [math]::Round($d.Free/1GB,1)
+          $freeGB = [math]::Round((Get-PSDrive D).Free/1GB,1)
           Write-Host "D: $freeGB GB free"
           if ($freeGB -lt 100) { throw "D: has $freeGB GB free; need ~100 GB" }
 
-      - name: Restore bootstrapper
+      - name: Resolve current version from Microsoft
+        shell: pwsh
+        run: |
+          $chanUrl = "https://aka.ms/vs/$env:CHANNEL_PATH/channel"
+          Write-Host "channel manifest: $chanUrl"
+          $j = Invoke-RestMethod -Uri $chanUrl -TimeoutSec 60
+          $id = $j.info.id
+          $build = $j.info.buildVersion
+          if (-not $build) { throw "channel manifest returned no buildVersion" }
+          $edLower = $env:EDITION.ToLower()
+          $tag = "vs2026-$edLower-$env:CHANNEL_SLUG-layout-$build"
+          Write-Host "channel id   : $id"
+          Write-Host "build version: $build"
+          Write-Host "target tag   : $tag"
+          "CHAN_ID=$id"      | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          "VER=$build"       | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          "TAG=$tag"         | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          "EDLOWER=$edLower" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+
+      - name: Skip if this version is already archived
+        id: dedupe
+        shell: pwsh
+        run: |
+          $assets = @()
+          gh release view $env:TAG --repo $env:REPO --json assets --jq '.assets[].name' 2>$null | ForEach-Object { $assets += $_ }
+          $vols = @($assets | Where-Object { $_ -match '\.7z\.\d+$' })
+          $hasSums = $assets -contains 'SHA256SUMS'
+          $hasBs = @($assets | Where-Object { $_ -like 'vs_*.exe' }).Count -gt 0
+          Write-Host "existing assets $($assets.Count): volumes $($vols.Count), sums $hasSums, bootstrapper $hasBs"
+          if ($vols.Count -gt 0 -and $hasSums -and $hasBs) {
+            Write-Host "version $env:VER already archived complete; nothing to do"
+            "skip=true" | Out-File -Append $env:GITHUB_OUTPUT -Encoding utf8
+          } else {
+            "skip=false" | Out-File -Append $env:GITHUB_OUTPUT -Encoding utf8
+          }
+
+      - name: Download bootstrapper from Microsoft
+        if: steps.dedupe.outputs.skip != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path D:\bs | Out-Null
-          Set-Location D:\bs
-          gh release download $env:BS_TAG --repo $env:REPO --pattern '*.7z.*'
-          $v = Get-ChildItem -Filter '*.7z.001' | Select-Object -First 1
-          if (-not $v) {
-            gh release download $env:BS_TAG --repo $env:REPO --pattern ($env:BS_FILE)
-          } else {
-            7z x $v.FullName -oD:\bs\x -y | Out-Null
-          }
-          $exe = Get-ChildItem D:\bs -Recurse -Filter '*.exe' | Select-Object -First 1
-          if (-not $exe) { throw "no bootstrapper recovered from $env:BS_TAG" }
-          $sig = (Get-AuthenticodeSignature $exe.FullName).Status
-          Write-Host "$($exe.Name)  $($exe.Length) bytes  Authenticode=$sig"
-          if ($sig -ne 'Valid') { throw "bootstrapper signature is $sig" }
-          "BS=$($exe.FullName)" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          $url = "https://aka.ms/vs/$env:CHANNEL_PATH/vs_$env:EDITION.exe"
+          $out = "D:\bs\vs_$($env:EDITION)_$($env:VER).exe"
+          Write-Host "GET $url"
+          Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing -TimeoutSec 300
+          $magic = -join ([char[]][IO.File]::ReadAllBytes($out)[0..1])
+          if ($magic -ne 'MZ') { throw "not an executable, got '$magic'. Microsoft may not serve $env:EDITION on $env:CHANNEL_LABEL" }
+          $sig = Get-AuthenticodeSignature $out
+          $item = Get-Item $out
+          $sha = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
+          Write-Host "file        : $($item.Name)"
+          Write-Host "size        : $($item.Length)"
+          Write-Host "product ver : $($item.VersionInfo.ProductVersion)"
+          Write-Host "Authenticode: $($sig.Status)"
+          Write-Host "signer      : $($sig.SignerCertificate.Subject)"
+          Write-Host "sha256      : $sha"
+          if ($sig.Status -ne 'Valid') { throw "bootstrapper Authenticode is $($sig.Status)" }
+          "BS=$out"                | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          "BSNAME=$($item.Name)"   | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          "BSSHA=$sha"             | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          "BSSIZE=$($item.Length)" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
 
       - name: Build layout
+        if: steps.dedupe.outputs.skip != 'true'
         shell: pwsh
         run: |
-          $dir = "D:\layout\$env:EDITION"
+          $dir = "D:\layout\$env:EDLOWER"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Write-Host "$env:BS --layout $dir --lang en-US --includeOptional --quiet"
+          $logDir = $env:TEMP
+          $before = @(Get-ChildItem $logDir -Filter 'dd_*.log' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
           $sw = [Diagnostics.Stopwatch]::StartNew()
-          & $env:BS --layout $dir --lang en-US --includeOptional --quiet | Out-Null
+          $proc = Start-Process -FilePath $env:BS -ArgumentList @('--layout', $dir, '--lang', 'en-US', '--includeOptional', '--quiet') -NoNewWindow -PassThru
+          $tailed = @{}
+          $last = 0
+          while (-not $proc.HasExited) {
+            Start-Sleep -Seconds 15
+            $logs = @(Get-ChildItem $logDir -Filter 'dd_*.log' -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Name } | Sort-Object LastWriteTime)
+            foreach ($lg in $logs) {
+              $pos = 0
+              if ($tailed.ContainsKey($lg.FullName)) { $pos = $tailed[$lg.FullName] }
+              try {
+                $all = @(Get-Content $lg.FullName -ErrorAction Stop)
+                if ($all.Count -gt $pos) {
+                  $all[$pos..($all.Count - 1)] | ForEach-Object { Write-Host $_ }
+                  $tailed[$lg.FullName] = $all.Count
+                }
+              } catch { }
+            }
+            $f = @(Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue)
+            $sz = (($f | Measure-Object Length -Sum).Sum)
+            Write-Host ("[progress] {0} files, {1:N2} GiB (+{2:N2}), D: {3} GB free, elapsed {4}" -f $f.Count, ($sz/1GB), (($sz - $last)/1GB), [math]::Round((Get-PSDrive D).Free/1GB,1), $sw.Elapsed.ToString('hh\:mm\:ss'))
+            $last = $sz
+          }
           $sw.Stop()
-          $f = Get-ChildItem $dir -Recurse -File
+          Write-Host "bootstrapper exited $($proc.ExitCode) after $($sw.Elapsed.ToString('hh\:mm\:ss'))"
+          $f = @(Get-ChildItem $dir -Recurse -File)
           $gib = [math]::Round((($f | Measure-Object Length -Sum).Sum)/1GB,2)
-          Write-Host "$($f.Count) files, $gib GiB in $($sw.Elapsed.ToString('hh\:mm\:ss'))"
+          Write-Host "result: $($f.Count) files, $gib GiB"
           if ($f.Count -lt 500) { throw "layout produced only $($f.Count) files" }
-          "LAYOUT_DIR=$dir"  | Out-File -Append $env:GITHUB_ENV -Encoding utf8
-          "LAYOUT_GIB=$gib"  | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          "LAYOUT_DIR=$dir" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          "LAYOUT_GIB=$gib" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
 
       - name: Prove completeness by idempotence
+        if: steps.dedupe.outputs.skip != 'true'
         shell: pwsh
         run: |
-          $before = (Get-ChildItem $env:LAYOUT_DIR -Recurse -File | Measure-Object Length -Sum)
-          & $env:BS --layout $env:LAYOUT_DIR --lang en-US --includeOptional --quiet | Out-Null
-          $after = (Get-ChildItem $env:LAYOUT_DIR -Recurse -File | Measure-Object Length -Sum)
-          Write-Host "before $($before.Count) files / $($before.Sum) bytes"
-          Write-Host "after  $($after.Count) files / $($after.Sum) bytes"
-          if ($after.Count -ne $before.Count -or $after.Sum -ne $before.Sum) {
-            throw "re-run downloaded more; the layout was incomplete"
-          }
-
-      - name: Resolve version
-        shell: pwsh
-        run: |
-          $cm = Join-Path $env:LAYOUT_DIR 'ChannelManifest.json'
-          $ver = ''
-          if (Test-Path $cm) {
-            $id = (Get-Content $cm -Raw | ConvertFrom-Json).info.id
-            if ($id -match '/([\d.]+)') { $ver = $Matches[1] }
-          }
-          if (-not $ver) { $ver = (Get-Date -Format 'yyyyMMdd') }
-          $tag = "vs2026-$env:EDITION-layout-$ver"
-          Write-Host "version $ver"
-          Write-Host "tag $tag"
-          "VER=$ver" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
-          "TAG=$tag" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          $b = Get-ChildItem $env:LAYOUT_DIR -Recurse -File | Measure-Object Length -Sum
+          Write-Host "re-running the bootstrapper against the finished tree"
+          & $env:BS --layout $env:LAYOUT_DIR --lang en-US --includeOptional --quiet
+          $a = Get-ChildItem $env:LAYOUT_DIR -Recurse -File | Measure-Object Length -Sum
+          Write-Host "before $($b.Count) files / $($b.Sum) bytes"
+          Write-Host "after  $($a.Count) files / $($a.Sum) bytes"
+          if ($a.Count -ne $b.Count -or $a.Sum -ne $b.Sum) { throw "re-run downloaded more; layout was incomplete" }
+          Write-Host "idempotent: layout is complete"
 
       - name: Manifest
+        if: steps.dedupe.outputs.skip != 'true'
         shell: pwsh
         run: |
-          $base = $env:LAYOUT_DIR.TrimEnd('\') + '\'
-          $out = 'D:\work\LAYOUT-SHA256SUMS.txt'
           New-Item -ItemType Directory -Force -Path D:\work | Out-Null
+          $base = $env:LAYOUT_DIR.TrimEnd('\') + '\'
           Get-ChildItem $env:LAYOUT_DIR -Recurse -File | ForEach-Object {
             $rel = ($_.FullName.Substring($base.Length) -replace '\\','/')
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $rel"
-          } | Set-Content $out -Encoding ascii
-          Write-Host "$((Get-Content $out).Count) entries"
+          } | Set-Content 'D:\work\LAYOUT-SHA256SUMS.txt' -Encoding ascii
+          Write-Host "$((Get-Content 'D:\work\LAYOUT-SHA256SUMS.txt').Count) entries"
+          Copy-Item $env:BS "D:\work\$env:BSNAME" -Force
 
       - name: Split and publish
+        if: steps.dedupe.outputs.skip != 'true'
         shell: pwsh
         run: |
           Set-Location D:\work
-          $title = "Visual Studio 2026 ${{ inputs.product_name }} - offline layout - ${{ inputs.channel_label }} $env:VER"
+          $title = "Visual Studio 2026 ${{ inputs.edition }} - offline layout - ${{ inputs.channel_label }} $env:VER"
           $nl = [Environment]::NewLine
           $lines = @(
-            "Offline layout built by GitHub Actions on a windows runner.", "",
             "| | |", "|---|---|",
-            "| Product | ${{ inputs.product_name }} |",
-            "| Edition | $env:EDITION |",
+            "| Product | Visual Studio 2026 ${{ inputs.edition }} |",
             "| Channel | ${{ inputs.channel_label }} |",
+            "| Channel id | $env:CHAN_ID |",
             "| Version | $env:VER |",
-            "| Size | $env:LAYOUT_GIB GiB |",
-            "| Languages | en-US |", "",
-            "Built with the archived bootstrapper from $env:BS_TAG, Authenticode verified before use.",
-            "Completeness proven by idempotence: the bootstrapper was re-run against the finished tree",
-            "and downloaded nothing. Volumes are 1900 MB store-mode 7z, matching every other layout here.", "",
+            "| Layout size | $env:LAYOUT_GIB GiB |",
+            "| Languages | en-US |",
+            "| Bootstrapper | $env:BSNAME |",
+            "| Bootstrapper sha256 | $env:BSSHA |", "",
+            "The bootstrapper that built this layout is attached here, so the exact installer and",
+            "the exact layout it produced stay together. It came from",
+            "https://aka.ms/vs/$env:CHANNEL_PATH/vs_$env:EDITION.exe and its Authenticode signature",
+            "was verified before use.", "",
+            "Completeness proven by idempotence: the bootstrapper was re-run against the finished",
+            "tree and downloaded nothing. Volumes are 1900 MB store-mode 7z.", "",
             "    gh release download $env:TAG --repo windowsisos/vsiso --pattern '*.7z.*'",
-            "    7z x $env:EDITION.7z.001"
+            "    7z x $env:EDLOWER.7z.001"
           )
           $body = $lines -join $nl
           gh release view $env:TAG --repo $env:REPO 2>$null
@@ -149,7 +206,7 @@ jobs:
           $existing = @(gh release view $env:TAG --repo $env:REPO --json assets --jq '.assets[].name')
           $sums = New-Object System.Collections.Generic.List[string]
           $sent = @{}
-          function Send-Volume {
+          function Send-File {
             param([string]$Path)
             $name = Split-Path $Path -Leaf
             $h = (Get-FileHash $Path -Algorithm SHA256).Hash.ToLower()
@@ -157,7 +214,7 @@ jobs:
             if ($existing -contains $name) {
               Write-Host "skip $name"
             } else {
-              Write-Host "upload $name"
+              Write-Host "upload $name  $((Get-Item $Path).Length)"
               $ok = $false
               foreach ($try in 1..5) {
                 gh release upload $env:TAG $Path --repo $env:REPO --clobber
@@ -168,29 +225,22 @@ jobs:
             }
             Remove-Item $Path -Force
           }
-          $args7z = @('a', '-v1900m', '-mx0', '-bso0', '-bsp0', "$env:EDITION.7z", $env:LAYOUT_DIR)
-          $proc = Start-Process -FilePath '7z' -ArgumentList $args7z -NoNewWindow -PassThru
+          Send-File -Path "D:\work\$env:BSNAME"
+          $proc = Start-Process -FilePath '7z' -ArgumentList @('a','-v1900m','-mx0','-bso0','-bsp0',"$env:EDLOWER.7z",$env:LAYOUT_DIR) -NoNewWindow -PassThru
           while (-not $proc.HasExited) {
             Start-Sleep -Seconds 20
-            $vols = @(Get-ChildItem -Filter "$env:EDITION.7z.*" | Sort-Object Name)
+            $vols = @(Get-ChildItem -Filter "$env:EDLOWER.7z.*" | Sort-Object Name)
             if ($vols.Count -gt 1) {
               foreach ($v in $vols[0..($vols.Count - 2)]) {
-                if (-not $sent.ContainsKey($v.Name)) {
-                  $sent[$v.Name] = $true
-                  Send-Volume -Path $v.FullName
-                }
+                if (-not $sent.ContainsKey($v.Name)) { $sent[$v.Name] = $true; Send-File -Path $v.FullName }
               }
             }
-            $free = [math]::Round((Get-PSDrive D).Free / 1GB, 1)
-            Write-Host "7z running, $($vols.Count) on disk, D: $free GB free"
+            Write-Host ("[split] {0} on disk, {1} uploaded, D: {2} GB free" -f $vols.Count, $sent.Count, [math]::Round((Get-PSDrive D).Free/1GB,1))
           }
           if ($proc.ExitCode -ne 0) { throw "7z exited $($proc.ExitCode)" }
           Remove-Item $env:LAYOUT_DIR -Recurse -Force -ErrorAction SilentlyContinue
-          foreach ($v in @(Get-ChildItem -Filter "$env:EDITION.7z.*" | Sort-Object Name)) {
-            if (-not $sent.ContainsKey($v.Name)) {
-              $sent[$v.Name] = $true
-              Send-Volume -Path $v.FullName
-            }
+          foreach ($v in @(Get-ChildItem -Filter "$env:EDLOWER.7z.*" | Sort-Object Name)) {
+            if (-not $sent.ContainsKey($v.Name)) { $sent[$v.Name] = $true; Send-File -Path $v.FullName }
           }
           Write-Host "$($sent.Count) volume(s) published"
           $sums | Sort-Object | Set-Content 'SHA256SUMS' -Encoding ascii
@@ -199,6 +249,7 @@ jobs:
           "VOLCOUNT=$($sent.Count)" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
 
       - name: Verify stored
+        if: steps.dedupe.outputs.skip != 'true'
         shell: pwsh
         run: |
           $remote = @{}
@@ -208,11 +259,13 @@ jobs:
           $nums = @($vols | ForEach-Object { [int]([regex]::Match($_, '\.7z\.(\d+)$').Groups[1].Value) })
           $want = [int]$env:VOLCOUNT
           $gaps = @(1..$want | Where-Object { $nums -notcontains $_ })
-          Write-Host "stored $($vols.Count) of $want, gaps $($gaps.Count)"
+          Write-Host "volumes stored $($vols.Count) of $want, gaps $($gaps.Count)"
           if ($vols.Count -ne $want) { throw "expected $want volumes, release holds $($vols.Count)" }
           if ($gaps.Count -gt 0) { throw "missing volume numbers: $($gaps -join ',')" }
-          if (-not $remote.ContainsKey('SHA256SUMS')) { throw 'SHA256SUMS missing' }
-          if (-not $remote.ContainsKey('LAYOUT-SHA256SUMS.txt')) { throw 'LAYOUT-SHA256SUMS.txt missing' }
+          foreach ($need in @('SHA256SUMS', 'LAYOUT-SHA256SUMS.txt', $env:BSNAME)) {
+            if (-not $remote.ContainsKey($need)) { throw "$need missing from the release" }
+          }
+          if ($remote[$env:BSNAME] -ne [int64]$env:BSSIZE) { throw "bootstrapper stored at wrong size" }
           if (@($vols | Where-Object { $remote[$_] -eq 0 }).Count -gt 0) { throw 'zero-byte volume present' }
           $tot = ($vols | ForEach-Object { $remote[$_] } | Measure-Object -Sum).Sum
-          Write-Host "total $([math]::Round($tot/1GB,2)) GiB"
+          Write-Host "total $([math]::Round($tot/1GB,2)) GiB across $($vols.Count) volumes, plus $env:BSNAME"

@@ -1,0 +1,17 @@
+name: VS 2026 BuildTools - LTSC 18.11
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 2 * * 1'
+
+jobs:
+  layout:
+    uses: ./.github/workflows/_layout.yml
+    with:
+      channel_path: 18/release.ltsc.18.11
+      channel_label: LTSC 18.11
+      channel_slug: ltsc1811
+      edition: BuildTools
+    secrets:
+      VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}
