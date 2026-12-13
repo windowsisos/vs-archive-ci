@@ -76,6 +76,7 @@ jobs:
           } else {
             "skip=false" | Out-File -Append $env:GITHUB_OUTPUT -Encoding utf8
           }
+          exit 0
 
       - name: Download bootstrapper from Microsoft
         if: steps.dedupe.outputs.skip != 'true'
@@ -203,6 +204,7 @@ jobs:
           } else {
             gh release edit $env:TAG --repo $env:REPO --title $title --notes $body
           }
+          $global:LASTEXITCODE = 0
           $existing = @(gh release view $env:TAG --repo $env:REPO --json assets --jq '.assets[].name')
           $sums = New-Object System.Collections.Generic.List[string]
           $sent = @{}
@@ -247,6 +249,7 @@ jobs:
           gh release upload $env:TAG 'SHA256SUMS' --repo $env:REPO --clobber
           gh release upload $env:TAG 'LAYOUT-SHA256SUMS.txt' --repo $env:REPO --clobber
           "VOLCOUNT=$($sent.Count)" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          exit 0
 
       - name: Verify stored
         if: steps.dedupe.outputs.skip != 'true'
@@ -269,3 +272,5 @@ jobs:
           if (@($vols | Where-Object { $remote[$_] -eq 0 }).Count -gt 0) { throw 'zero-byte volume present' }
           $tot = ($vols | ForEach-Object { $remote[$_] } | Measure-Object -Sum).Sum
           Write-Host "total $([math]::Round($tot/1GB,2)) GiB across $($vols.Count) volumes, plus $env:BSNAME"
+          exit 0
+
