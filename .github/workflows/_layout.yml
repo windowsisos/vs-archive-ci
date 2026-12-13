@@ -151,12 +151,18 @@ jobs:
         run: |
           $b = Get-ChildItem $env:LAYOUT_DIR -Recurse -File | Measure-Object Length -Sum
           Write-Host "re-running the bootstrapper against the finished tree"
-          & $env:BS --layout $env:LAYOUT_DIR --lang en-US --includeOptional --quiet
+          $p = Start-Process -FilePath $env:BS -ArgumentList @('--layout', $env:LAYOUT_DIR, '--lang', 'en-US', '--includeOptional', '--quiet') -NoNewWindow -PassThru -Wait
+          $rc = $p.ExitCode
           $a = Get-ChildItem $env:LAYOUT_DIR -Recurse -File | Measure-Object Length -Sum
           Write-Host "before $($b.Count) files / $($b.Sum) bytes"
           Write-Host "after  $($a.Count) files / $($a.Sum) bytes"
+          Write-Host "re-run exit code $rc"
           if ($a.Count -ne $b.Count -or $a.Sum -ne $b.Sum) { throw "re-run downloaded more; layout was incomplete" }
-          Write-Host "idempotent: layout is complete"
+          Write-Host "stable: a re-run changed nothing"
+          if ($rc -ne 0) {
+            Write-Host "NOTE: the bootstrapper exited $rc. Stability alone does not prove completeness when a payload fails identically every time."
+          }
+          "RERUN_RC=$rc" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
 
       - name: Manifest
         if: steps.dedupe.outputs.skip != 'true'
@@ -187,7 +193,8 @@ jobs:
             "| Layout size | $env:LAYOUT_GIB GiB |",
             "| Languages | en-US |",
             "| Bootstrapper | $env:BSNAME |",
-            "| Bootstrapper sha256 | $env:BSSHA |", "",
+            "| Bootstrapper sha256 | $env:BSSHA |",
+            "| Bootstrapper re-run exit | $env:RERUN_RC |", "",
             "The bootstrapper that built this layout is attached here, so the exact installer and",
             "the exact layout it produced stay together. It came from",
             "https://aka.ms/vs/$env:CHANNEL_PATH/vs_$env:EDITION.exe and its Authenticode signature",
@@ -208,6 +215,13 @@ jobs:
           $existing = @(gh release view $env:TAG --repo $env:REPO --json assets --jq '.assets[].name')
           $sums = New-Object System.Collections.Generic.List[string]
           $sent = @{}
+          function Remove-WithRetry {
+            param([string]$Path)
+            foreach ($n in 1..12) {
+              try { Remove-Item $Path -Recurse -Force -ErrorAction Stop; return } catch { Start-Sleep -Seconds 5 }
+            }
+            Write-Host "could not delete $Path after retries; continuing"
+          }
           function Send-File {
             param([string]$Path)
             $name = Split-Path $Path -Leaf
@@ -225,7 +239,7 @@ jobs:
               }
               if (-not $ok) { throw "upload failed: $name" }
             }
-            Remove-Item $Path -Force
+            Remove-WithRetry -Path $Path
           }
           Send-File -Path "D:\work\$env:BSNAME"
           $proc = Start-Process -FilePath '7z' -ArgumentList @('a','-v1900m','-mx0','-bso0','-bsp0',"$env:EDLOWER.7z",$env:LAYOUT_DIR) -NoNewWindow -PassThru
@@ -240,7 +254,7 @@ jobs:
             Write-Host ("[split] {0} on disk, {1} uploaded, D: {2} GB free" -f $vols.Count, $sent.Count, [math]::Round((Get-PSDrive D).Free/1GB,1))
           }
           if ($proc.ExitCode -ne 0) { throw "7z exited $($proc.ExitCode)" }
-          Remove-Item $env:LAYOUT_DIR -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-WithRetry -Path $env:LAYOUT_DIR
           foreach ($v in @(Get-ChildItem -Filter "$env:EDLOWER.7z.*" | Sort-Object Name)) {
             if (-not $sent.ContainsKey($v.Name)) { $sent[$v.Name] = $true; Send-File -Path $v.FullName }
           }
@@ -273,4 +287,5 @@ jobs:
           $tot = ($vols | ForEach-Object { $remote[$_] } | Measure-Object -Sum).Sum
           Write-Host "total $([math]::Round($tot/1GB,2)) GiB across $($vols.Count) volumes, plus $env:BSNAME"
           exit 0
+
 
