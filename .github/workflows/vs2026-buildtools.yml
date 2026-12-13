@@ -1,0 +1,18 @@
+name: VS 2026 Build Tools - LTSC 18.11
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '50 3 * * 1'
+
+jobs:
+  layout:
+    uses: ./.github/workflows/_layout.yml
+    with:
+      bootstrapper_tag: vs_BuildTools_2026
+      bootstrapper_file: vs_BuildTools_2026.exe
+      edition: buildtools
+      product_name: Build Tools
+      channel_label: LTSC 18.11
+    secrets:
+      VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}

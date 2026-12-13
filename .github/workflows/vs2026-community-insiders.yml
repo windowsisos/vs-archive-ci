@@ -1,0 +1,18 @@
+name: VS 2026 Community Insiders - Insiders 18.13
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '51 1 * * 1'
+
+jobs:
+  layout:
+    uses: ./.github/workflows/_layout.yml
+    with:
+      bootstrapper_tag: vs_Community_2026_Insiders
+      bootstrapper_file: vs_Community_2026_Insiders.exe
+      edition: community-insiders
+      product_name: Community Insiders
+      channel_label: Insiders 18.13
+    secrets:
+      VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}

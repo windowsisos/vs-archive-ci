@@ -1,0 +1,197 @@
+name: _layout
+
+on:
+  workflow_call:
+    inputs:
+      bootstrapper_tag:
+        required: true
+        type: string
+      bootstrapper_file:
+        required: true
+        type: string
+      edition:
+        required: true
+        type: string
+      product_name:
+        required: true
+        type: string
+      channel_label:
+        required: true
+        type: string
+    secrets:
+      VSISO_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  layout:
+    runs-on: windows-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ secrets.VSISO_TOKEN }}
+      REPO: windowsisos/vsiso
+      EDITION: ${{ inputs.edition }}
+      BS_TAG: ${{ inputs.bootstrapper_tag }}
+      BS_FILE: ${{ inputs.bootstrapper_file }}
+    steps:
+      - name: Check capacity
+        shell: pwsh
+        run: |
+          $d = Get-PSDrive D
+          $freeGB = [math]::Round($d.Free/1GB,1)
+          Write-Host "D: $freeGB GB free"
+          if ($freeGB -lt 180) { throw "D: has $freeGB GB free; a layout plus its 7z volumes needs ~180 GB" }
+
+      - name: Restore bootstrapper
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path D:\bs | Out-Null
+          Set-Location D:\bs
+          gh release download $env:BS_TAG --repo $env:REPO --pattern '*.7z.*'
+          $v = Get-ChildItem -Filter '*.7z.001' | Select-Object -First 1
+          if (-not $v) {
+            gh release download $env:BS_TAG --repo $env:REPO --pattern ($env:BS_FILE)
+          } else {
+            7z x $v.FullName -oD:\bs\x -y | Out-Null
+          }
+          $exe = Get-ChildItem D:\bs -Recurse -Filter '*.exe' | Select-Object -First 1
+          if (-not $exe) { throw "no bootstrapper recovered from $env:BS_TAG" }
+          $sig = (Get-AuthenticodeSignature $exe.FullName).Status
+          Write-Host "$($exe.Name)  $($exe.Length) bytes  Authenticode=$sig"
+          if ($sig -ne 'Valid') { throw "bootstrapper signature is $sig" }
+          "BS=$($exe.FullName)" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+
+      - name: Build layout
+        shell: pwsh
+        run: |
+          $dir = "D:\layout\$env:EDITION"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          & $env:BS --layout $dir --lang en-US --includeOptional --quiet | Out-Null
+          $sw.Stop()
+          $f = Get-ChildItem $dir -Recurse -File
+          $gib = [math]::Round((($f | Measure-Object Length -Sum).Sum)/1GB,2)
+          Write-Host "$($f.Count) files, $gib GiB in $($sw.Elapsed.ToString('hh\:mm\:ss'))"
+          if ($f.Count -lt 500) { throw "layout produced only $($f.Count) files" }
+          "LAYOUT_DIR=$dir"  | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          "LAYOUT_GIB=$gib"  | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+
+      - name: Prove completeness by idempotence
+        shell: pwsh
+        run: |
+          $before = (Get-ChildItem $env:LAYOUT_DIR -Recurse -File | Measure-Object Length -Sum)
+          & $env:BS --layout $env:LAYOUT_DIR --lang en-US --includeOptional --quiet | Out-Null
+          $after = (Get-ChildItem $env:LAYOUT_DIR -Recurse -File | Measure-Object Length -Sum)
+          Write-Host "before $($before.Count) files / $($before.Sum) bytes"
+          Write-Host "after  $($after.Count) files / $($after.Sum) bytes"
+          if ($after.Count -ne $before.Count -or $after.Sum -ne $before.Sum) {
+            throw "re-run downloaded more; the layout was incomplete"
+          }
+
+      - name: Resolve version
+        shell: pwsh
+        run: |
+          $cm = Join-Path $env:LAYOUT_DIR 'ChannelManifest.json'
+          $ver = ''
+          if (Test-Path $cm) {
+            $id = (Get-Content $cm -Raw | ConvertFrom-Json).info.id
+            if ($id -match '/([\d.]+)') { $ver = $Matches[1] }
+          }
+          if (-not $ver) { $ver = (Get-Date -Format 'yyyyMMdd') }
+          $tag = "vs2026-$env:EDITION-layout-$ver"
+          Write-Host "version $ver"
+          Write-Host "tag $tag"
+          "VER=$ver" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+          "TAG=$tag" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+
+      - name: Manifest
+        shell: pwsh
+        run: |
+          $base = $env:LAYOUT_DIR.TrimEnd('\') + '\'
+          $out = 'D:\work\LAYOUT-SHA256SUMS.txt'
+          New-Item -ItemType Directory -Force -Path D:\work | Out-Null
+          Get-ChildItem $env:LAYOUT_DIR -Recurse -File | ForEach-Object {
+            $rel = ($_.FullName.Substring($base.Length) -replace '\\','/')
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $rel"
+          } | Set-Content $out -Encoding ascii
+          Write-Host "$((Get-Content $out).Count) entries"
+
+      - name: Split
+        shell: pwsh
+        run: |
+          Set-Location D:\work
+          7z a -v1900m -mx0 -bso0 -bsp0 "$env:EDITION.7z" $env:LAYOUT_DIR
+          if ($LASTEXITCODE -ne 0) { throw "7z split failed ($LASTEXITCODE)" }
+          Remove-Item $env:LAYOUT_DIR -Recurse -Force
+          $parts = Get-ChildItem -Filter '*.7z.*' | Sort-Object Name
+          Write-Host "$($parts.Count) volume(s)"
+          $parts | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } |
+            Set-Content 'SHA256SUMS' -Encoding ascii
+          $parts | Select-Object -First 3 | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
+
+      - name: Publish
+        shell: pwsh
+        run: |
+          Set-Location D:\work
+          $title = "Visual Studio 2026 ${{ inputs.product_name }} - offline layout - ${{ inputs.channel_label }} $env:VER"
+          $body = @"
+Offline layout built by GitHub Actions on a windows-latest runner.
+
+| | |
+|---|---|
+| Product | ${{ inputs.product_name }} |
+| Edition | $env:EDITION |
+| Channel | ${{ inputs.channel_label }} |
+| Version | $env:VER |
+| Size | $env:LAYOUT_GIB GiB |
+| Languages | en-US |
+
+Built with the archived bootstrapper from ``$env:BS_TAG`` (Authenticode verified before use),
+using ``--layout --lang en-US --includeOptional``.
+
+Completeness was proven by idempotence: the bootstrapper was re-run against the finished tree
+and downloaded nothing. Volumes are 1900 MB store-mode 7z, matching every other layout in this
+archive. Per-file hashes are in ``LAYOUT-SHA256SUMS.txt``; volume hashes in ``SHA256SUMS``.
+
+To restore:
+
+``````
+gh release download $env:TAG --repo windowsisos/vsiso --pattern '*.7z.*'
+7z x $env:EDITION.7z.001
+``````
+"@
+          gh release view $env:TAG --repo $env:REPO 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --repo $env:REPO --title $title --notes $body --latest=false
+          } else {
+            gh release edit $env:TAG --repo $env:REPO --title $title --notes $body
+          }
+          $existing = @(gh release view $env:TAG --repo $env:REPO --json assets --jq '.assets[].name')
+          foreach ($f in (Get-ChildItem -File | Sort-Object Name)) {
+            if ($existing -contains $f.Name) { Write-Host "skip $($f.Name)"; continue }
+            Write-Host "upload $($f.Name)"
+            $ok = $false
+            foreach ($try in 1..5) {
+              gh release upload $env:TAG $f.Name --repo $env:REPO --clobber
+              if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+              Start-Sleep -Seconds (20 * $try)
+            }
+            if (-not $ok) { throw "upload failed: $($f.Name)" }
+          }
+
+      - name: Verify stored
+        shell: pwsh
+        run: |
+          Set-Location D:\work
+          $remote = @{}
+          gh release view $env:TAG --repo $env:REPO --json assets --jq '.assets[] | "\(.name) \(.size)"' |
+            ForEach-Object { $n,$s = $_ -split ' '; $remote[$n] = [int64]$s }
+          $bad = 0
+          foreach ($f in (Get-ChildItem -File)) {
+            if (-not $remote.ContainsKey($f.Name)) { Write-Host "MISSING $($f.Name)"; $bad++ }
+            elseif ($remote[$f.Name] -ne $f.Length) { Write-Host "SIZE $($f.Name) $($remote[$f.Name]) vs $($f.Length)"; $bad++ }
+          }
+          if ($bad -gt 0) { throw "$bad asset(s) did not store correctly" }
+          Write-Host "$($remote.Count) assets verified"

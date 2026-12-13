@@ -1,0 +1,18 @@
+name: VS 2026 Enterprise - Release 18.12.1
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 1 * * 1'
+
+jobs:
+  layout:
+    uses: ./.github/workflows/_layout.yml
+    with:
+      bootstrapper_tag: vs_Enterprise_2026_18.12.1
+      bootstrapper_file: vs_Enterprise_2026_18.12.1.exe
+      edition: enterprise-release
+      product_name: Enterprise
+      channel_label: Release 18.12.1
+    secrets:
+      VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}
