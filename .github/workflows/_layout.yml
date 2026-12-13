@@ -42,7 +42,7 @@ jobs:
           $d = Get-PSDrive D
           $freeGB = [math]::Round($d.Free/1GB,1)
           Write-Host "D: $freeGB GB free"
-          if ($freeGB -lt 180) { throw "D: has $freeGB GB free; a layout plus its 7z volumes needs ~180 GB" }
+          if ($freeGB -lt 100) { throw "D: has $freeGB GB free; need ~100 GB" }
 
       - name: Restore bootstrapper
         shell: pwsh
@@ -118,27 +118,14 @@ jobs:
           } | Set-Content $out -Encoding ascii
           Write-Host "$((Get-Content $out).Count) entries"
 
-      - name: Split
-        shell: pwsh
-        run: |
-          Set-Location D:\work
-          7z a -v1900m -mx0 -bso0 -bsp0 "$env:EDITION.7z" $env:LAYOUT_DIR
-          if ($LASTEXITCODE -ne 0) { throw "7z split failed ($LASTEXITCODE)" }
-          Remove-Item $env:LAYOUT_DIR -Recurse -Force
-          $parts = Get-ChildItem -Filter '*.7z.*' | Sort-Object Name
-          Write-Host "$($parts.Count) volume(s)"
-          $parts | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" } |
-            Set-Content 'SHA256SUMS' -Encoding ascii
-          $parts | Select-Object -First 3 | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
-
-      - name: Publish
+      - name: Split and publish
         shell: pwsh
         run: |
           Set-Location D:\work
           $title = "Visual Studio 2026 ${{ inputs.product_name }} - offline layout - ${{ inputs.channel_label }} $env:VER"
           $nl = [Environment]::NewLine
           $lines = @(
-            "Offline layout built by GitHub Actions on a windows-latest runner.", "",
+            "Offline layout built by GitHub Actions on a windows runner.", "",
             "| | |", "|---|---|",
             "| Product | ${{ inputs.product_name }} |",
             "| Edition | $env:EDITION |",
@@ -146,12 +133,9 @@ jobs:
             "| Version | $env:VER |",
             "| Size | $env:LAYOUT_GIB GiB |",
             "| Languages | en-US |", "",
-            "Built with the archived bootstrapper from $env:BS_TAG, Authenticode verified before use,",
-            "using --layout --lang en-US --includeOptional.", "",
+            "Built with the archived bootstrapper from $env:BS_TAG, Authenticode verified before use.",
             "Completeness proven by idempotence: the bootstrapper was re-run against the finished tree",
-            "and downloaded nothing. Volumes are 1900 MB store-mode 7z, matching every other layout in",
-            "this archive. Per-file hashes in LAYOUT-SHA256SUMS.txt, volume hashes in SHA256SUMS.", "",
-            "To restore:", "",
+            "and downloaded nothing. Volumes are 1900 MB store-mode 7z, matching every other layout here.", "",
             "    gh release download $env:TAG --repo windowsisos/vsiso --pattern '*.7z.*'",
             "    7z x $env:EDITION.7z.001"
           )
@@ -163,29 +147,72 @@ jobs:
             gh release edit $env:TAG --repo $env:REPO --title $title --notes $body
           }
           $existing = @(gh release view $env:TAG --repo $env:REPO --json assets --jq '.assets[].name')
-          foreach ($file in (Get-ChildItem -File | Sort-Object Name)) {
-            if ($existing -contains $file.Name) { Write-Host "skip $($file.Name)"; continue }
-            Write-Host "upload $($file.Name)"
-            $ok = $false
-            foreach ($try in 1..5) {
-              gh release upload $env:TAG $file.Name --repo $env:REPO --clobber
-              if ($LASTEXITCODE -eq 0) { $ok = $true; break }
-              Start-Sleep -Seconds (20 * $try)
+          $sums = New-Object System.Collections.Generic.List[string]
+          $sent = @{}
+          function Send-Volume {
+            param([string]$Path)
+            $name = Split-Path $Path -Leaf
+            $h = (Get-FileHash $Path -Algorithm SHA256).Hash.ToLower()
+            $sums.Add("$h  $name")
+            if ($existing -contains $name) {
+              Write-Host "skip $name"
+            } else {
+              Write-Host "upload $name"
+              $ok = $false
+              foreach ($try in 1..5) {
+                gh release upload $env:TAG $Path --repo $env:REPO --clobber
+                if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+                Start-Sleep -Seconds (20 * $try)
+              }
+              if (-not $ok) { throw "upload failed: $name" }
             }
-            if (-not $ok) { throw "upload failed: $($file.Name)" }
+            Remove-Item $Path -Force
           }
+          $args7z = @('a', '-v1900m', '-mx0', '-bso0', '-bsp0', "$env:EDITION.7z", $env:LAYOUT_DIR)
+          $proc = Start-Process -FilePath '7z' -ArgumentList $args7z -NoNewWindow -PassThru
+          while (-not $proc.HasExited) {
+            Start-Sleep -Seconds 20
+            $vols = @(Get-ChildItem -Filter "$env:EDITION.7z.*" | Sort-Object Name)
+            if ($vols.Count -gt 1) {
+              foreach ($v in $vols[0..($vols.Count - 2)]) {
+                if (-not $sent.ContainsKey($v.Name)) {
+                  $sent[$v.Name] = $true
+                  Send-Volume -Path $v.FullName
+                }
+              }
+            }
+            $free = [math]::Round((Get-PSDrive D).Free / 1GB, 1)
+            Write-Host "7z running, $($vols.Count) on disk, D: $free GB free"
+          }
+          if ($proc.ExitCode -ne 0) { throw "7z exited $($proc.ExitCode)" }
+          Remove-Item $env:LAYOUT_DIR -Recurse -Force -ErrorAction SilentlyContinue
+          foreach ($v in @(Get-ChildItem -Filter "$env:EDITION.7z.*" | Sort-Object Name)) {
+            if (-not $sent.ContainsKey($v.Name)) {
+              $sent[$v.Name] = $true
+              Send-Volume -Path $v.FullName
+            }
+          }
+          Write-Host "$($sent.Count) volume(s) published"
+          $sums | Sort-Object | Set-Content 'SHA256SUMS' -Encoding ascii
+          gh release upload $env:TAG 'SHA256SUMS' --repo $env:REPO --clobber
+          gh release upload $env:TAG 'LAYOUT-SHA256SUMS.txt' --repo $env:REPO --clobber
+          "VOLCOUNT=$($sent.Count)" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
 
       - name: Verify stored
         shell: pwsh
         run: |
-          Set-Location D:\work
           $remote = @{}
           gh release view $env:TAG --repo $env:REPO --json assets --jq '.assets[] | "\(.name) \(.size)"' |
-            ForEach-Object { $n,$s = $_ -split ' '; $remote[$n] = [int64]$s }
-          $bad = 0
-          foreach ($f in (Get-ChildItem -File)) {
-            if (-not $remote.ContainsKey($f.Name)) { Write-Host "MISSING $($f.Name)"; $bad++ }
-            elseif ($remote[$f.Name] -ne $f.Length) { Write-Host "SIZE $($f.Name) $($remote[$f.Name]) vs $($f.Length)"; $bad++ }
-          }
-          if ($bad -gt 0) { throw "$bad asset(s) did not store correctly" }
-          Write-Host "$($remote.Count) assets verified"
+            ForEach-Object { $n, $s = $_ -split ' '; $remote[$n] = [int64]$s }
+          $vols = @($remote.Keys | Where-Object { $_ -match '\.7z\.\d+$' })
+          $nums = @($vols | ForEach-Object { [int]([regex]::Match($_, '\.7z\.(\d+)$').Groups[1].Value) })
+          $want = [int]$env:VOLCOUNT
+          $gaps = @(1..$want | Where-Object { $nums -notcontains $_ })
+          Write-Host "stored $($vols.Count) of $want, gaps $($gaps.Count)"
+          if ($vols.Count -ne $want) { throw "expected $want volumes, release holds $($vols.Count)" }
+          if ($gaps.Count -gt 0) { throw "missing volume numbers: $($gaps -join ',')" }
+          if (-not $remote.ContainsKey('SHA256SUMS')) { throw 'SHA256SUMS missing' }
+          if (-not $remote.ContainsKey('LAYOUT-SHA256SUMS.txt')) { throw 'LAYOUT-SHA256SUMS.txt missing' }
+          if (@($vols | Where-Object { $remote[$_] -eq 0 }).Count -gt 0) { throw 'zero-byte volume present' }
+          $tot = ($vols | ForEach-Object { $remote[$_] } | Measure-Object -Sum).Sum
+          Write-Host "total $([math]::Round($tot/1GB,2)) GiB"
