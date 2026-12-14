@@ -1,0 +1,48 @@
+name: Run all layouts
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Which set to launch
+        type: choice
+        default: all
+        options:
+          - all
+          - vs2026
+          - vs2022
+          - moving-channels
+      stagger_seconds:
+        description: Seconds between dispatches
+        default: '45'
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCOPE: ${{ github.event.inputs.scope }}
+          STAGGER: ${{ github.event.inputs.stagger_seconds }}
+        run: |
+          set -euo pipefail
+          case "$SCOPE" in
+            vs2026) PAT='vs2026-.*\.yml' ;;
+            vs2022) PAT='vs2022-.*\.yml' ;;
+            moving-channels) PAT='vs2026-.*-(stable|insiders|ltsc1811)\.yml|vs2022-.*-release\.yml' ;;
+            *) PAT='vs20(22|26)-.*\.yml' ;;
+          esac
+          mapfile -t FILES < <(ls .github/workflows | grep -E "$PAT" | sort)
+          echo "scope $SCOPE matched ${#FILES[@]} workflow(s)"
+          for f in "${FILES[@]}"; do
+            echo "dispatch $f"
+            gh workflow run "$f" --repo "${{ github.repository }}" || echo "  failed to dispatch $f"
+            sleep "${STAGGER:-45}"
+          done
+          echo "done"

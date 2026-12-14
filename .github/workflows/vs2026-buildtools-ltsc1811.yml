@@ -3,7 +3,7 @@ name: VS 2026 BuildTools - LTSC 18.11
 on:
   workflow_dispatch:
   schedule:
-    - cron: '41 2 * * 1'
+    - cron: '45 4 * * 1'
 
 jobs:
   layout:
@@ -13,5 +13,6 @@ jobs:
       channel_label: LTSC 18.11
       channel_slug: ltsc1811
       edition: BuildTools
+      vs_year: '2026'
     secrets:
       VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}

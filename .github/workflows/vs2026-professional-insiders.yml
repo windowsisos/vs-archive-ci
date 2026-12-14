@@ -3,7 +3,7 @@ name: VS 2026 Professional - Insiders
 on:
   workflow_dispatch:
   schedule:
-    - cron: '15 3 * * 1'
+    - cron: '15 6 * * 1'
 
 jobs:
   layout:
@@ -13,5 +13,6 @@ jobs:
       channel_label: Insiders
       channel_slug: insiders
       edition: Professional
+      vs_year: '2026'
     secrets:
       VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}

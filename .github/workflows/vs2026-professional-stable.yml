@@ -3,7 +3,7 @@ name: VS 2026 Professional - Stable
 on:
   workflow_dispatch:
   schedule:
-    - cron: '27 6 * * 1'
+    - cron: '43 1 * * 1'
 
 jobs:
   layout:
@@ -13,5 +13,6 @@ jobs:
       channel_label: Stable
       channel_slug: stable
       edition: Professional
+      vs_year: '2026'
     secrets:
       VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}

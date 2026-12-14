@@ -3,7 +3,7 @@ name: VS 2026 BuildTools - Insiders
 on:
   workflow_dispatch:
   schedule:
-    - cron: '9 5 * * 1'
+    - cron: '25 4 * * 1'
 
 jobs:
   layout:
@@ -13,5 +13,6 @@ jobs:
       channel_label: Insiders
       channel_slug: insiders
       edition: BuildTools
+      vs_year: '2026'
     secrets:
       VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}

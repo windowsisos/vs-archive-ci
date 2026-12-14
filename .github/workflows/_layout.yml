@@ -15,6 +15,9 @@ on:
       edition:
         required: true
         type: string
+      vs_year:
+        required: true
+        type: string
     secrets:
       VSISO_TOKEN:
         required: true
@@ -33,6 +36,7 @@ jobs:
       CHANNEL_PATH: ${{ inputs.channel_path }}
       CHANNEL_SLUG: ${{ inputs.channel_slug }}
       CHANNEL_LABEL: ${{ inputs.channel_label }}
+      VSYEAR: ${{ inputs.vs_year }}
     steps:
       - name: Capacity
         shell: pwsh
@@ -51,7 +55,7 @@ jobs:
           $build = $j.info.buildVersion
           if (-not $build) { throw "channel manifest returned no buildVersion" }
           $edLower = $env:EDITION.ToLower()
-          $tag = "vs2026-$edLower-$env:CHANNEL_SLUG-layout-$build"
+          $tag = "vs$env:VSYEAR-$edLower-$env:CHANNEL_SLUG-layout-$build"
           Write-Host "channel id   : $id"
           Write-Host "build version: $build"
           Write-Host "target tag   : $tag"
@@ -182,11 +186,11 @@ jobs:
         shell: pwsh
         run: |
           Set-Location D:\work
-          $title = "Visual Studio 2026 ${{ inputs.edition }} - offline layout - ${{ inputs.channel_label }} $env:VER"
+          $title = "Visual Studio ${{ inputs.vs_year }} ${{ inputs.edition }} - offline layout - ${{ inputs.channel_label }} $env:VER"
           $nl = [Environment]::NewLine
           $lines = @(
             "| | |", "|---|---|",
-            "| Product | Visual Studio 2026 ${{ inputs.edition }} |",
+            "| Product | Visual Studio ${{ inputs.vs_year }} ${{ inputs.edition }} |",
             "| Channel | ${{ inputs.channel_label }} |",
             "| Channel id | $env:CHAN_ID |",
             "| Version | $env:VER |",
@@ -299,6 +303,7 @@ jobs:
           $tot = ($vols | ForEach-Object { $remote[$_] } | Measure-Object -Sum).Sum
           Write-Host "total $([math]::Round($tot/1GB,2)) GiB across $($vols.Count) volumes, plus $env:BSNAME"
           exit 0
+
 
 
 

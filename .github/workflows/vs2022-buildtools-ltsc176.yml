@@ -1,0 +1,16 @@
+name: VS 2022 BuildTools - LTSC 17.6
+
+on:
+  workflow_dispatch:
+
+jobs:
+  layout:
+    uses: ./.github/workflows/_layout.yml
+    with:
+      channel_path: 17/release.ltsc.17.6
+      channel_label: LTSC 17.6
+      channel_slug: ltsc176
+      edition: BuildTools
+      vs_year: '2022'
+    secrets:
+      VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}

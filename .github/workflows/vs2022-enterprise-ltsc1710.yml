@@ -1,0 +1,16 @@
+name: VS 2022 Enterprise - LTSC 17.10
+
+on:
+  workflow_dispatch:
+
+jobs:
+  layout:
+    uses: ./.github/workflows/_layout.yml
+    with:
+      channel_path: 17/release.ltsc.17.10
+      channel_label: LTSC 17.10
+      channel_slug: ltsc1710
+      edition: Enterprise
+      vs_year: '2022'
+    secrets:
+      VSISO_TOKEN: ${{ secrets.VSISO_TOKEN }}
