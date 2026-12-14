@@ -186,6 +186,8 @@ jobs:
         shell: pwsh
         run: |
           Set-Location D:\work
+          $archiveTemp = 'D:\work\7ztmp'
+          New-Item -ItemType Directory -Force -Path $archiveTemp | Out-Null
           $title = "Visual Studio ${{ inputs.vs_year }} ${{ inputs.edition }} - offline layout - ${{ inputs.channel_label }} $env:VER"
           $nl = [Environment]::NewLine
           $lines = @(
@@ -253,7 +255,7 @@ jobs:
             Remove-WithRetry -Path $Path
           }
           Send-File -Path "D:\work\$env:BSNAME"
-          $proc = Start-Process -FilePath '7z' -ArgumentList @('a','-v1900m','-mx0','-bso0','-bsp0',"$env:EDLOWER.7z",$env:LAYOUT_DIR) -NoNewWindow -PassThru
+          $proc = Start-Process -FilePath '7z' -ArgumentList @('a','-wD:\work\7ztmp','-v1900m','-mx0','-bso0','-bsp0',"$env:EDLOWER.7z",$env:LAYOUT_DIR) -NoNewWindow -PassThru
           while (-not $proc.HasExited) {
             Start-Sleep -Seconds 20
             $vols = @(Get-ChildItem -File | Where-Object { $_.Name -match '\.7z\.\d+$' } | Sort-Object Name)
@@ -303,8 +305,3 @@ jobs:
           $tot = ($vols | ForEach-Object { $remote[$_] } | Measure-Object -Sum).Sum
           Write-Host "total $([math]::Round($tot/1GB,2)) GiB across $($vols.Count) volumes, plus $env:BSNAME"
           exit 0
-
-
-
-
-
