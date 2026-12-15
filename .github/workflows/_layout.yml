@@ -186,8 +186,6 @@ jobs:
         shell: pwsh
         run: |
           Set-Location D:\work
-          $archiveTemp = 'D:\work\7ztmp'
-          New-Item -ItemType Directory -Force -Path $archiveTemp | Out-Null
           $title = "Visual Studio ${{ inputs.vs_year }} ${{ inputs.edition }} - offline layout - ${{ inputs.channel_label }} $env:VER"
           $nl = [Environment]::NewLine
           $lines = @(
@@ -255,7 +253,7 @@ jobs:
             Remove-WithRetry -Path $Path
           }
           Send-File -Path "D:\work\$env:BSNAME"
-          $proc = Start-Process -FilePath '7z' -ArgumentList @('a','-wD:\work\7ztmp','-v1900m','-mx0','-bso0','-bsp0',"$env:EDLOWER.7z",$env:LAYOUT_DIR) -NoNewWindow -PassThru
+          $proc = Start-Process -FilePath '7z' -ArgumentList @('a','-v1900m','-mx0','-bso0','-bsp0',"$env:EDLOWER.7z",$env:LAYOUT_DIR) -NoNewWindow -PassThru
           while (-not $proc.HasExited) {
             Start-Sleep -Seconds 20
             $vols = @(Get-ChildItem -File | Where-Object { $_.Name -match '\.7z\.\d+$' } | Sort-Object Name)
@@ -271,10 +269,18 @@ jobs:
             }
             Write-Host ("[split] {0} on disk, {1} uploaded, D: {2} GB free" -f $vols.Count, $sent.Count, [math]::Round((Get-PSDrive D).Free/1GB,1))
           }
-          if ($proc.ExitCode -ne 0) { throw "7z exited $($proc.ExitCode)" }
+          $rc7z = $proc.ExitCode
+          Write-Host "7z exited $rc7z"
           Remove-WithRetry -Path $env:LAYOUT_DIR
           foreach ($v in @(Get-ChildItem -File | Where-Object { $_.Name -match '\.7z\.\d+$' } | Sort-Object Name)) {
             if (-not $sent.ContainsKey($v.Name)) { $sent[$v.Name] = $true; Send-File -Path $v.FullName }
+          }
+          $firstVol = @($sent.Keys | Where-Object { $_ -match '\.7z\.0*1$' })
+          if ($rc7z -ne 0 -or $firstVol.Count -eq 0) {
+            Write-Host "7z rc=$rc7z, volume001 uploaded=$($firstVol.Count)"
+            Write-Host "deleting this release: without volume 001 the archive cannot be extracted"
+            gh release delete $env:TAG --repo $env:REPO --yes --cleanup-tag
+            throw "split failed (7z rc=$rc7z, first volume present=$($firstVol.Count))"
           }
           Write-Host "$($sent.Count) volume(s) published"
           $sums | Sort-Object | Set-Content 'SHA256SUMS' -Encoding ascii
@@ -305,3 +311,4 @@ jobs:
           $tot = ($vols | ForEach-Object { $remote[$_] } | Measure-Object -Sum).Sum
           Write-Host "total $([math]::Round($tot/1GB,2)) GiB across $($vols.Count) volumes, plus $env:BSNAME"
           exit 0
+
