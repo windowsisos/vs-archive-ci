@@ -39,21 +39,13 @@ jobs:
       VSYEAR: ${{ inputs.vs_year }}
     steps:
       - name: Capacity
-        id: cap
         shell: pwsh
         run: |
           $freeGB = [math]::Round((Get-PSDrive D).Free/1GB,1)
           Write-Host "D: $freeGB GB free"
-          if ($freeGB -lt 120) {
-            Write-Host "Runner too small for the layout plus in-flight volumes."
-            "skip=true" | Out-File -Append $env:GITHUB_OUTPUT -Encoding utf8
-            "runner-too-small" | Out-File "$env:RUNNER_TEMP\skipreason.txt" -Encoding utf8
-          } else {
-            "skip=false" | Out-File -Append $env:GITHUB_OUTPUT -Encoding utf8
-          }
+          if ($freeGB -lt 95) { throw "D: has $freeGB GB free; the layout tree alone needs about 85 GB" }
 
       - name: Resolve current version from Microsoft
-        if: steps.cap.outputs.skip != 'true'
         shell: pwsh
         run: |
           $chanUrl = "https://aka.ms/vs/$env:CHANNEL_PATH/channel"
@@ -73,7 +65,6 @@ jobs:
           "EDLOWER=$edLower" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
 
       - name: Skip if this version is already archived
-        if: steps.cap.outputs.skip != 'true'
         id: dedupe
         shell: pwsh
         run: |
@@ -86,14 +77,13 @@ jobs:
           if ($vols.Count -gt 0 -and $hasSums -and $hasBs) {
             Write-Host "version $env:VER already archived complete; nothing to do"
             "skip=true" | Out-File -Append $env:GITHUB_OUTPUT -Encoding utf8
-            "runner-too-small" | Out-File "$env:RUNNER_TEMP\skipreason.txt" -Encoding utf8
           } else {
             "skip=false" | Out-File -Append $env:GITHUB_OUTPUT -Encoding utf8
           }
           exit 0
 
       - name: Download bootstrapper from Microsoft
-        if: steps.cap.outputs.skip != 'true' && steps.dedupe.outputs.skip != 'true'
+        if: steps.dedupe.outputs.skip != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path D:\bs | Out-Null
@@ -119,7 +109,7 @@ jobs:
           "BSSIZE=$($item.Length)" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
 
       - name: Build layout
-        if: steps.cap.outputs.skip != 'true' && steps.dedupe.outputs.skip != 'true'
+        if: steps.dedupe.outputs.skip != 'true'
         shell: pwsh
         run: |
           $dir = "D:\layout\$env:EDLOWER"
@@ -160,7 +150,7 @@ jobs:
           "LAYOUT_GIB=$gib" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
 
       - name: Prove completeness by idempotence
-        if: steps.cap.outputs.skip != 'true' && steps.dedupe.outputs.skip != 'true'
+        if: steps.dedupe.outputs.skip != 'true'
         shell: pwsh
         run: |
           $b = Get-ChildItem $env:LAYOUT_DIR -Recurse -File | Measure-Object Length -Sum
@@ -179,7 +169,7 @@ jobs:
           "RERUN_RC=$rc" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
 
       - name: Manifest
-        if: steps.cap.outputs.skip != 'true' && steps.dedupe.outputs.skip != 'true'
+        if: steps.dedupe.outputs.skip != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path D:\work | Out-Null
@@ -192,7 +182,7 @@ jobs:
           Copy-Item $env:BS "D:\work\$env:BSNAME" -Force
 
       - name: Split and publish
-        if: steps.cap.outputs.skip != 'true' && steps.dedupe.outputs.skip != 'true'
+        if: steps.dedupe.outputs.skip != 'true'
         shell: pwsh
         run: |
           Set-Location D:\work
@@ -299,15 +289,8 @@ jobs:
           "VOLCOUNT=$($sent.Count)" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
           exit 0
 
-      - name: Signal insufficient capacity
-        if: steps.cap.outputs.skip == 'true'
-        shell: pwsh
-        run: |
-          Write-Host "::warning::CAPACITY_SKIP - this runner was too small; the dispatcher should retry this workflow"
-          "CAPACITY_SKIP" | Out-File -Append $env:GITHUB_STEP_SUMMARY -Encoding utf8
-
       - name: Verify stored
-        if: steps.cap.outputs.skip != 'true' && steps.dedupe.outputs.skip != 'true'
+        if: steps.dedupe.outputs.skip != 'true'
         shell: pwsh
         run: |
           $remote = @{}
@@ -328,6 +311,7 @@ jobs:
           $tot = ($vols | ForEach-Object { $remote[$_] } | Measure-Object -Sum).Sum
           Write-Host "total $([math]::Round($tot/1GB,2)) GiB across $($vols.Count) volumes, plus $env:BSNAME"
           exit 0
+
 
 
 
