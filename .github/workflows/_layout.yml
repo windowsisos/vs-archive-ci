@@ -255,13 +255,13 @@ jobs:
           Send-File -Path "D:\work\$env:BSNAME"
           $proc = Start-Process -FilePath '7z' -ArgumentList @('a','-v1900m','-mx0','-bso0','-bsp0',"$env:EDLOWER.7z",$env:LAYOUT_DIR) -NoNewWindow -PassThru
           while (-not $proc.HasExited) {
-            Start-Sleep -Seconds 20
+            Start-Sleep -Seconds 30
             $vols = @(Get-ChildItem -File | Where-Object { $_.Name -match '\.7z\.\d+$' } | Sort-Object Name)
             $maxN = 0
             if ($vols.Count -gt 0) { $maxN = ($vols | ForEach-Object { [int]([regex]::Match($_.Name, '\.7z\.(\d+)$').Groups[1].Value) } | Measure-Object -Maximum).Maximum }
             foreach ($v in $vols) {
               $n = [int]([regex]::Match($v.Name, '\.7z\.(\d+)$').Groups[1].Value)
-              if ($n -gt ($maxN - 2)) { continue }
+              if ($n -gt ($maxN - 5)) { continue }
               if ($sent.ContainsKey($v.Name)) { continue }
               if (-not (Test-Unlocked -Path $v.FullName)) { continue }
               $sent[$v.Name] = $true
@@ -311,6 +311,7 @@ jobs:
           $tot = ($vols | ForEach-Object { $remote[$_] } | Measure-Object -Sum).Sum
           Write-Host "total $([math]::Round($tot/1GB,2)) GiB across $($vols.Count) volumes, plus $env:BSNAME"
           exit 0
+
 
 
 
