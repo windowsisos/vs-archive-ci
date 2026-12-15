@@ -12,9 +12,9 @@ on:
           - vs2026
           - vs2022
           - moving-channels
-      stagger_seconds:
-        description: Seconds between dispatches
-        default: '45'
+      max_rounds:
+        description: How many times to retry workflows that landed on an undersized runner
+        default: '8'
 
 permissions:
   actions: write
@@ -23,26 +23,82 @@ permissions:
 jobs:
   dispatch:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
       - shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           SCOPE: ${{ github.event.inputs.scope }}
-          STAGGER: ${{ github.event.inputs.stagger_seconds }}
+          MAX_ROUNDS: ${{ github.event.inputs.max_rounds }}
+          REPO: ${{ github.repository }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
           case "$SCOPE" in
             vs2026) PAT='vs2026-.*\.yml' ;;
             vs2022) PAT='vs2022-.*\.yml' ;;
             moving-channels) PAT='vs2026-.*-(stable|insiders|ltsc1811)\.yml|vs2022-.*-release\.yml' ;;
             *) PAT='vs20(22|26)-.*\.yml' ;;
           esac
-          mapfile -t FILES < <(ls .github/workflows | grep -E "$PAT" | sort)
-          echo "scope $SCOPE matched ${#FILES[@]} workflow(s)"
-          for f in "${FILES[@]}"; do
-            echo "dispatch $f"
-            gh workflow run "$f" --repo "${{ github.repository }}" || echo "  failed to dispatch $f"
-            sleep "${STAGGER:-45}"
+          mapfile -t PENDING < <(ls .github/workflows | grep -E "$PAT" | sort)
+          echo "scope $SCOPE -> ${#PENDING[@]} workflow(s)"
+
+          ROUNDS="${MAX_ROUNDS:-8}"
+          declare -A DONE
+
+          for (( round=1; round<=ROUNDS; round++ )); do
+            if [ "${#PENDING[@]}" -eq 0 ]; then echo "nothing pending"; break; fi
+            echo "=== round $round : ${#PENDING[@]} workflow(s) to launch"
+            declare -A STARTED
+            for f in "${PENDING[@]}"; do
+              BEFORE=$(gh run list --repo "$REPO" --workflow "$f" --limit 1 --json databaseId --jq '.[0].databaseId // 0')
+              gh workflow run "$f" --repo "$REPO" >/dev/null 2>&1 || { echo "  dispatch failed: $f"; continue; }
+              STARTED["$f"]="$BEFORE"
+              echo "  dispatched $f"
+              sleep 20
+            done
+
+            echo "  waiting for round $round to finish"
+            RETRY=()
+            for f in "${!STARTED[@]}"; do
+              BEFORE="${STARTED[$f]}"
+              RID=0
+              for _ in $(seq 1 60); do
+                RID=$(gh run list --repo "$REPO" --workflow "$f" --limit 1 --json databaseId --jq '.[0].databaseId // 0')
+                [ "$RID" != "$BEFORE" ] && [ "$RID" != "0" ] && break
+                sleep 10
+              done
+              if [ "$RID" = "$BEFORE" ] || [ "$RID" = "0" ]; then
+                echo "  $f : no new run appeared; will retry"
+                RETRY+=("$f"); continue
+              fi
+              STATUS=""
+              for _ in $(seq 1 2000); do
+                STATUS=$(gh run view "$RID" --repo "$REPO" --json status --jq '.status')
+                [ "$STATUS" = "completed" ] && break
+                sleep 30
+              done
+              CONC=$(gh run view "$RID" --repo "$REPO" --json conclusion --jq '.conclusion')
+              SUMMARY=$(gh run view "$RID" --repo "$REPO" --log 2>/dev/null | grep -c 'CAPACITY_SKIP' || true)
+              if [ "${SUMMARY:-0}" -gt 0 ]; then
+                echo "  $f : CAPACITY_SKIP (undersized runner) -> retry"
+                RETRY+=("$f")
+              elif [ "$CONC" = "success" ]; then
+                echo "  $f : success"
+                DONE["$f"]=1
+              else
+                echo "  $f : $CONC (not a capacity skip) -> not retrying, needs a look"
+                DONE["$f"]=1
+              fi
+            done
+
+            PENDING=("${RETRY[@]:-}")
+            PENDING=($(printf '%s\n' "${PENDING[@]}" | grep -v '^$' || true))
           done
-          echo "done"
+
+          echo "=== finished"
+          echo "completed: ${#DONE[@]}"
+          if [ "${#PENDING[@]}" -gt 0 ]; then
+            echo "still needing a large runner after $ROUNDS rounds:"
+            printf '  %s\n' "${PENDING[@]}"
+          fi
