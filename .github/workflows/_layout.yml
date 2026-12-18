@@ -256,7 +256,8 @@ jobs:
           Add-Type -Namespace Native -Name Ntdll -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(System.IntPtr h); [DllImport("ntdll.dll")] public static extern int NtResumeProcess(System.IntPtr h);'
           $maxWaiting = 3
           $proc = Start-Process -FilePath '7z' -ArgumentList @('a','-v1900m','-mx0','-bso0','-bsp0',"$env:EDLOWER.7z",$env:LAYOUT_DIR) -NoNewWindow -PassThru
-          $h = $proc.Handle
+          Start-Sleep -Seconds 2
+          Get-Process -Name 7z, 7za -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "7z process $($_.Id) $($_.Path)" }
           $lastLog = [DateTime]::MinValue
           while (-not $proc.HasExited) {
             Start-Sleep -Seconds 5
@@ -268,8 +269,9 @@ jobs:
               $n -gt 1 -and $n -lt ($maxN - 1) -and -not $sent.ContainsKey($_.Name)
             })
             if ($ready.Count -ge $maxWaiting) {
-              [void][Native.Ntdll]::NtSuspendProcess($h)
-              Write-Host "[split] 7z paused, $($ready.Count) volume(s) to upload"
+              $z = @(Get-Process -Name 7z, 7za -ErrorAction SilentlyContinue)
+              foreach ($p in $z) { [void][Native.Ntdll]::NtSuspendProcess($p.Handle) }
+              Write-Host ("[split] 7z paused ({0} process(es)), {1} volume(s) to upload, D: {2} GB free" -f $z.Count, $ready.Count, [math]::Round((Get-PSDrive D).Free/1GB,1))
               try {
                 foreach ($v in $ready) {
                   if (-not (Test-Unlocked -Path $v.FullName)) { continue }
@@ -277,7 +279,8 @@ jobs:
                   Send-File -Path $v.FullName
                 }
               } finally {
-                [void][Native.Ntdll]::NtResumeProcess($h)
+                Write-Host ("[split] resuming 7z, D: {0} GB free" -f [math]::Round((Get-PSDrive D).Free/1GB,1))
+                foreach ($p in $z) { [void][Native.Ntdll]::NtResumeProcess($p.Handle) }
               }
             }
             if (((Get-Date) - $lastLog).TotalSeconds -ge 30) {
