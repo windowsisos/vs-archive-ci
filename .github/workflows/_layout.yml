@@ -253,21 +253,37 @@ jobs:
             Remove-WithRetry -Path $Path
           }
           Send-File -Path "D:\work\$env:BSNAME"
+          Add-Type -Namespace Native -Name Ntdll -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(System.IntPtr h); [DllImport("ntdll.dll")] public static extern int NtResumeProcess(System.IntPtr h);'
+          $maxWaiting = 3
           $proc = Start-Process -FilePath '7z' -ArgumentList @('a','-v1900m','-mx0','-bso0','-bsp0',"$env:EDLOWER.7z",$env:LAYOUT_DIR) -NoNewWindow -PassThru
+          $h = $proc.Handle
+          $lastLog = [DateTime]::MinValue
           while (-not $proc.HasExited) {
-            Start-Sleep -Seconds 30
+            Start-Sleep -Seconds 5
             $vols = @(Get-ChildItem -File | Where-Object { $_.Name -match '\.7z\.\d+$' } | Sort-Object Name)
             $maxN = 0
             if ($vols.Count -gt 0) { $maxN = ($vols | ForEach-Object { [int]([regex]::Match($_.Name, '\.7z\.(\d+)$').Groups[1].Value) } | Measure-Object -Maximum).Maximum }
-            foreach ($v in $vols) {
-              $n = [int]([regex]::Match($v.Name, '\.7z\.(\d+)$').Groups[1].Value)
-              if ($n -gt ($maxN - 5)) { continue }
-              if ($sent.ContainsKey($v.Name)) { continue }
-              if (-not (Test-Unlocked -Path $v.FullName)) { continue }
-              $sent[$v.Name] = $true
-              Send-File -Path $v.FullName
+            $ready = @($vols | Where-Object {
+              $n = [int]([regex]::Match($_.Name, '\.7z\.(\d+)$').Groups[1].Value)
+              $n -gt 1 -and $n -lt ($maxN - 1) -and -not $sent.ContainsKey($_.Name)
+            })
+            if ($ready.Count -ge $maxWaiting) {
+              [void][Native.Ntdll]::NtSuspendProcess($h)
+              Write-Host "[split] 7z paused, $($ready.Count) volume(s) to upload"
+              try {
+                foreach ($v in $ready) {
+                  if (-not (Test-Unlocked -Path $v.FullName)) { continue }
+                  $sent[$v.Name] = $true
+                  Send-File -Path $v.FullName
+                }
+              } finally {
+                [void][Native.Ntdll]::NtResumeProcess($h)
+              }
             }
-            Write-Host ("[split] {0} on disk, {1} uploaded, D: {2} GB free" -f $vols.Count, $sent.Count, [math]::Round((Get-PSDrive D).Free/1GB,1))
+            if (((Get-Date) - $lastLog).TotalSeconds -ge 30) {
+              Write-Host ("[split] {0} on disk, {1} uploaded, D: {2} GB free" -f $vols.Count, $sent.Count, [math]::Round((Get-PSDrive D).Free/1GB,1))
+              $lastLog = Get-Date
+            }
           }
           $rc7z = $proc.ExitCode
           Write-Host "7z exited $rc7z"
